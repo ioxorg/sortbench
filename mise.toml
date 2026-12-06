@@ -31,12 +31,13 @@ UV_PYTHON_PREFERENCE = "only-system"
 # ---------------------------------------------------------------------------
 [tasks.test]
 description = "Run the test suite of every language"
-depends = ["test:c", "test:go", "test:python", "test:rust", "test:zig"]
+depends = ["test:c", "test:c-llvm", "test:go", "test:python", "test:rust", "test:zig"]
 
 [tasks.bench]
 description = "Run the benchmarks of every language (sequentially)"
 run = [
   { task = "bench:c" },
+  { task = "bench:c-llvm" },
   { task = "bench:go" },
   { task = "bench:python" },
   { task = "bench:rust" },
@@ -44,24 +45,24 @@ run = [
 ]
 
 [tasks."bench:compare"]
-description = "Benchmark every language and print one comparison table (saved to BENCHMARKS.md)"
+description = "Benchmark every language and print one comparison table (saved to BENCHMARKS.md and README.md)"
 depends = ["sync:python"]
-run = 'python scripts/compare.py --output BENCHMARKS.md ${usage_langs:+--langs "$usage_langs"}'
+run = 'python scripts/compare.py --output BENCHMARKS.md --readme README.md ${usage_langs:+--langs "$usage_langs"}'
 usage = '''
 flag "--langs <langs>" help="Comma-separated subset, e.g. c,rust,zig"
 '''
 
 [tasks.lint]
 description = "Lint every language"
-depends = ["lint:c", "lint:go", "lint:python", "lint:rust", "lint:zig"]
+depends = ["lint:c", "lint:c-llvm", "lint:go", "lint:python", "lint:rust", "lint:zig"]
 
 [tasks.fmt]
 description = "Format every language"
-depends = ["fmt:c", "fmt:go", "fmt:python", "fmt:rust", "fmt:zig"]
+depends = ["fmt:c", "fmt:c-llvm", "fmt:go", "fmt:python", "fmt:rust", "fmt:zig"]
 
 [tasks.clean]
 description = "Remove all build artifacts"
-run = "rm -rf c/build go/coverage.out python/.venv python/.pytest_cache python/.mypy_cache python/.ruff_cache python/.benchmarks rust/target zig/.zig-cache zig/zig-out"
+run = "rm -rf c/build c-llvm/build go/coverage.out python/.venv python/.pytest_cache python/.mypy_cache python/.ruff_cache python/.benchmarks rust/target zig/.zig-cache zig/zig-out"
 
 # ---------------------------------------------------------------------------
 # C (CMake + CTest)
@@ -103,6 +104,44 @@ run = [
 description = "Format the C sources"
 dir = "c"
 run = "clang-format -i src/*.c include/sortbench/*.h tests/*.c bench/*.c"
+
+# ---------------------------------------------------------------------------
+# C through an explicit LLVM pipeline, tuned for this machine (c-llvm/Makefile)
+# Requires Homebrew LLVM: `brew install llvm`. Override the target with CPU=...
+# ---------------------------------------------------------------------------
+[tasks."build:c-llvm"]
+description = "Build c-llvm's benchmark via clang→IR→opt→llc for apple-m4, with PGO"
+dir = "c-llvm"
+run = "make"
+
+[tasks."test:c-llvm"]
+description = "Run the c-llvm tests under ASan/UBSan and through the optimizing pipeline"
+dir = "c-llvm"
+run = "make test"
+
+[tasks."bench:c-llvm"]
+description = "Run the LLVM-optimized C benchmark"
+dir = "c-llvm"
+run = "make bench"
+
+[tasks."lint:c-llvm"]
+description = "clang-format check + clang-tidy for c-llvm"
+dir = "c-llvm"
+run = 'make lint CLANG_TIDY="clang-tidy $([ "$(uname)" = Darwin ] && echo --extra-arg=-isysroot$(xcrun --show-sdk-path))"'
+
+[tasks."fmt:c-llvm"]
+description = "Format the c-llvm sources"
+dir = "c-llvm"
+run = "make fmt"
+
+[tasks."stages:c-llvm"]
+description = "Measure each LLVM step (plain -O3 → whole-program → apple-m4 → PGO) in one table"
+run = "python scripts/compare.py --llvm-stages --output c-llvm/STAGES.md"
+
+[tasks."inspect:c-llvm"]
+description = "Write readable IR, M4 assembly and an llvm-mca report to c-llvm/build/inspect/"
+dir = "c-llvm"
+run = "make inspect"
 
 # ---------------------------------------------------------------------------
 # Go

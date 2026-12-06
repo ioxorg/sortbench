@@ -6,6 +6,7 @@
 
 # C
 c/build/
+c-llvm/build/
 
 # Go
 go/coverage.out

@@ -28,8 +28,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-LANGS = ("c", "go", "python", "rust", "zig")
-LANG_TITLES = {"c": "C", "go": "Go", "python": "Python", "rust": "Rust", "zig": "Zig"}
+LANGS = ("c", "c-llvm", "go", "python", "rust", "zig")
+LANG_TITLES = {
+    "c": "C",
+    "c-llvm": "C (LLVM·M4)",
+    "go": "Go",
+    "python": "Python",
+    "rust": "Rust",
+    "zig": "Zig",
+}
+
+# Builds of the C code compared by --llvm-stages, in pipeline order.
+STAGES = {
+    "c": "c/ · Apple clang -O3",
+    "plain": "c-llvm code · -O3",
+    "wpo": "+ whole-program IR",
+    "wpo-m4": "+ apple-m4",
+    "wpo-m4-pgo": "+ PGO",
+}
 
 # Canonical algorithm order and the input size each one is benchmarked at.
 ALGORITHMS = (
@@ -45,8 +61,13 @@ ALGORITHMS = (
     ("counting", 10_000),
     ("radix", 10_000),
     ("bucket", 10_000),
+    ("best", 10_000),
     ("builtin", 10_000),
 )
+
+# Rows that are not part of the shared 12-algorithm design, so they are left
+# out of the geometric-mean summary.
+EXTRA_ROWS = {"best", "builtin"}
 
 # Every suite names its standard-library baseline differently.
 ALIASES = {
@@ -59,6 +80,7 @@ ALIASES = {
 
 BUILTIN_NAMES = {
     "c": "qsort",
+    "c-llvm": "qsort",
     "go": "slices.Sort",
     "python": "list.sort",
     "rust": "sort_unstable",
@@ -106,6 +128,21 @@ def bench_c() -> Results:
     run(["cmake", "-S", ".", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"], "c")
     run(["cmake", "--build", "build"], "c")
     return parse_driver(run(["./build/sortbench_bench"], "c"))
+
+
+def bench_c_llvm() -> Results:
+    """Build the C code through the explicit LLVM pipeline (c-llvm/) and run it."""
+    run(["make"], "c-llvm")
+    return parse_driver(run(["./build/sortbench-bench"], "c-llvm"))
+
+
+def bench_llvm_stages() -> dict[str, Results]:
+    """Benchmark every build variant of the C code, from plain -O3 to PGO."""
+    results = {"c": bench_c()}
+    run(["make", "variants"], "c-llvm")
+    for variant in list(STAGES)[1:]:
+        results[variant] = parse_driver(run([f"./build/{variant}/sortbench-bench"], "c-llvm"))
+    return results
 
 
 def bench_zig() -> Results:
@@ -168,6 +205,7 @@ def bench_rust() -> Results:
 
 RUNNERS: dict[str, Callable[[], Results]] = {
     "c": bench_c,
+    "c-llvm": bench_c_llvm,
     "go": bench_go,
     "python": bench_python,
     "rust": bench_rust,
@@ -184,9 +222,18 @@ def fmt_us(us: float) -> str:
     return f"{us:,.0f}"
 
 
-def render(results: dict[str, Results], langs: list[str]) -> str:
-    """Render the comparison as a Markdown table."""
-    titles = [LANG_TITLES[lang] for lang in langs]
+def render(
+    results: dict[str, Results],
+    langs: list[str],
+    titles_by_key: dict[str, str],
+    baseline: str | None = None,
+) -> str:
+    """Render the comparison as a Markdown table.
+
+    The summary row is the geometric-mean slowdown versus the fastest column,
+    or, when ``baseline`` is given, the geometric-mean speedup over it.
+    """
+    titles = [titles_by_key[lang] for lang in langs]
     lines = [
         "| Algorithm | n | " + " | ".join(titles) + " |",
         "|---|--:|" + "--:|" * len(langs),
@@ -202,18 +249,22 @@ def render(results: dict[str, Results], langs: list[str]) -> str:
             if t is None:
                 cells.append("–")
                 continue
-            if best is not None and algo != "builtin":
-                ratios[lang].append(t / best)
+            if best is not None and algo not in EXTRA_ROWS:
+                if baseline is None:
+                    ratios[lang].append(t / best)
+                elif (base := times[baseline]) is not None:
+                    ratios[lang].append(base / t)
             cell = fmt_us(t)
             cells.append(f"**{cell}**" if t == best else cell)
-        label = "built-in sort ¹" if algo == "builtin" else algo
+        label = {"builtin": "built-in sort ¹", "best": "*best (c-llvm only)* ³"}.get(algo, algo)
         lines.append(f"| {label} | {n:,} | " + " | ".join(cells) + " |")
 
     geo = []
     for lang in langs:
         r = ratios[lang]
         geo.append(f"{math.exp(sum(map(math.log, r)) / len(r)):.2f}×" if r else "–")
-    lines.append("| *geomean vs fastest* ² | | " + " | ".join(geo) + " |")
+    summary = "geomean vs fastest" if baseline is None else "geomean speedup"
+    lines.append(f"| *{summary}* ² | | " + " | ".join(geo) + " |")
     return "\n".join(lines)
 
 
@@ -238,6 +289,51 @@ def machine_info() -> str:
     return f"{cpu} · {platform.system()} {platform.release()} · {date.today().isoformat()}"
 
 
+def llvm_stages_report(results: dict[str, Results]) -> str:
+    """Markdown report showing what each step of the LLVM pipeline contributes."""
+    columns = list(STAGES)
+    return "\n".join(
+        [
+            "# C through the LLVM pipeline, step by step",
+            "",
+            "Mean time per sort in **microseconds** (lower is better; fastest per row in bold). "
+            "The first column is the generic `c/` code; the second is c-llvm's own "
+            "clang-specific code with a plain `-O3` build; each later column adds one "
+            "pipeline step (see `c-llvm/Makefile`).",
+            "",
+            f"Machine: {machine_info()}",
+            "",
+            render(results, columns, STAGES, baseline="c"),
+            "",
+            "¹ libc `qsort`: precompiled, so LLVM cannot optimize it; a noise reference.  ",
+            "² Geometric mean, over the 12 algorithms, of the `c/` time divided "
+            "by this column's time (higher is better).  ",
+            "³ Only exists in c-llvm; excluded from ².",
+            "",
+        ]
+    )
+
+
+README_START = "<!-- BENCHMARKS:START (generated by scripts/compare.py; do not edit) -->"
+README_END = "<!-- BENCHMARKS:END -->"
+
+
+def update_readme(readme: Path, report: str) -> None:
+    """Replace the README section between the benchmark markers with ``report``.
+
+    The report's own H1 title is dropped so it sits under the README's heading.
+    """
+    text = readme.read_text()
+    start, end = text.find(README_START), text.find(README_END)
+    if start == -1 or end == -1 or end < start:
+        msg = f"{readme}: benchmark markers not found; add {README_START!r} and {README_END!r}"
+        raise SystemExit(msg)
+    body = report.split("\n", 1)[1].strip() if report.startswith("# ") else report.strip()
+    new = text[: start + len(README_START)] + "\n\n" + body + "\n\n" + text[end:]
+    readme.write_text(new)
+    print(f"Updated {readme}", file=sys.stderr)
+
+
 def main() -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -245,7 +341,25 @@ def main() -> int:
         "--langs", default=",".join(LANGS), help="comma-separated subset of: " + ", ".join(LANGS)
     )
     parser.add_argument("--output", type=Path, help="also write the Markdown report here")
+    parser.add_argument(
+        "--readme",
+        type=Path,
+        help="also replace the generated benchmark section of this README",
+    )
+    parser.add_argument(
+        "--llvm-stages",
+        action="store_true",
+        help="instead compare the C builds step by step through the LLVM pipeline",
+    )
     args = parser.parse_args()
+
+    if args.llvm_stages:
+        report = llvm_stages_report(bench_llvm_stages())
+        print(report)
+        if args.output:
+            args.output.write_text(report)
+            print(f"Saved to {args.output}", file=sys.stderr)
+        return 0
 
     langs = [lang.strip() for lang in args.langs.split(",") if lang.strip()]
     unknown = set(langs) - set(LANGS)
@@ -270,11 +384,13 @@ def main() -> int:
             "",
             f"Machine: {machine_info()}",
             "",
-            render(results, langs),
+            render(results, langs, LANG_TITLES),
             "",
             f"¹ Each language's standard-library sort: {builtins}.  ",
             "² Geometric mean, over the 12 algorithms, of each time divided by the fastest "
-            "language's time for that algorithm (1.00× = fastest everywhere).",
+            "language's time for that algorithm (1.00× = fastest everywhere).  ",
+            "³ c-llvm's unrestricted int32 sort (branchless pdqsort-style introsort); "
+            "not part of the shared design, so excluded from ².",
             "",
         ]
     )
@@ -282,6 +398,11 @@ def main() -> int:
     if args.output:
         args.output.write_text(report)
         print(f"Saved to {args.output}", file=sys.stderr)
+    if args.readme:
+        if langs != list(LANGS):
+            print("Not updating the README: it shows all languages, not a subset.", file=sys.stderr)
+        else:
+            update_readme(args.readme, report)
     return 0
 
 

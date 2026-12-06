@@ -4,7 +4,10 @@
  *
  * Each algorithm runs on a fresh copy of the same input until at least
  * MIN_TOTAL_NS have elapsed (and at least MIN_ROUNDS times); the minimum and
- * mean per-sort times are reported. */
+ * mean per-sort times are reported.
+ *
+ * Usage: sortbench_bench [seed]   (default seed 42; PGO training uses another
+ * seed so the profile is not recorded on the exact data being measured). */
 #define _POSIX_C_SOURCE 199309L /* clock_gettime */
 
 #include <stdint.h>
@@ -103,7 +106,15 @@ static int run(const char *name, bench_fn fn, const void *input, size_t n, size_
   return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc > 1) {
+    char *end = NULL;
+    rng_state = strtoull(argv[1], &end, 10);
+    if (end == argv[1] || *end != '\0') {
+      fprintf(stderr, "usage: %s [seed]\n", argv[0]);
+      return 2;
+    }
+  }
   static int32_t small[SMALL_N];
   static int32_t large[LARGE_N];
   static double floats[LARGE_N];
