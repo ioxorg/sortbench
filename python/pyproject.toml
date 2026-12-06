@@ -1,0 +1,62 @@
+[project]
+name = "sortbench"
+version = "0.1.0"
+description = "Classic sorting algorithms implemented in idiomatic, typed Python"
+readme = "README.md"
+authors = [
+    { name = "Alireza", email = "ioxorg@pm.me" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.29",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-benchmark>=5.3.1",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+xfail_strict = true
+
+[tool.mypy]
+files = ["src", "tests"]
+strict = true
+warn_unreachable = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "C4",       # comprehensions
+    "PERF",     # perflint
+    "PL",       # pylint
+    "RUF",      # ruff-specific
+    "D",        # pydocstyle
+    "N",        # pep8-naming
+    "PT",       # pytest style
+]
+ignore = [
+    "PLR2004",  # magic values are fine in algorithm code and tests
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "PLR0913"]

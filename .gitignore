@@ -1,0 +1,28 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# C
+c/build/
+
+# Go
+go/coverage.out
+
+# Python
+python/.venv/
+__pycache__/
+*.py[cod]
+python/.pytest_cache/
+python/.mypy_cache/
+python/.ruff_cache/
+python/.benchmarks/
+python/.hypothesis/
+
+# Rust
+rust/target/
+
+# Zig
+zig/.zig-cache/
+zig/zig-out/

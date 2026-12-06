@@ -1,0 +1,213 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# Development environment for sortbench.
+#   mise install          # install every toolchain below
+#   mise tasks            # list tasks
+#   mise run test         # test every language
+#   mise run bench:rust   # benchmark one language
+
+min_version = "2026.1.0"
+
+[tools]
+cmake = "4.5"
+ninja = "1.13"
+"pipx:clang-format" = "23.1"
+"pipx:clang-tidy" = "23.1"
+go = "1.27"
+golangci-lint = "2.15"
+python = "3.14"
+uv = "0.13"
+rust = { version = "1.100", components = "clippy,rustfmt" }
+zig = "0.17"
+
+[settings]
+experimental = true
+
+[env]
+# Let uv use the mise-managed interpreter instead of downloading its own.
+UV_PYTHON_PREFERENCE = "only-system"
+
+# ---------------------------------------------------------------------------
+# Aggregate tasks
+# ---------------------------------------------------------------------------
+[tasks.test]
+description = "Run the test suite of every language"
+depends = ["test:c", "test:go", "test:python", "test:rust", "test:zig"]
+
+[tasks.bench]
+description = "Run the benchmarks of every language (sequentially)"
+run = [
+  { task = "bench:c" },
+  { task = "bench:go" },
+  { task = "bench:python" },
+  { task = "bench:rust" },
+  { task = "bench:zig" },
+]
+
+[tasks."bench:compare"]
+description = "Benchmark every language and print one comparison table (saved to BENCHMARKS.md)"
+depends = ["sync:python"]
+run = 'python scripts/compare.py --output BENCHMARKS.md ${usage_langs:+--langs "$usage_langs"}'
+usage = '''
+flag "--langs <langs>" help="Comma-separated subset, e.g. c,rust,zig"
+'''
+
+[tasks.lint]
+description = "Lint every language"
+depends = ["lint:c", "lint:go", "lint:python", "lint:rust", "lint:zig"]
+
+[tasks.fmt]
+description = "Format every language"
+depends = ["fmt:c", "fmt:go", "fmt:python", "fmt:rust", "fmt:zig"]
+
+[tasks.clean]
+description = "Remove all build artifacts"
+run = "rm -rf c/build go/coverage.out python/.venv python/.pytest_cache python/.mypy_cache python/.ruff_cache python/.benchmarks rust/target zig/.zig-cache zig/zig-out"
+
+# ---------------------------------------------------------------------------
+# C (CMake + CTest)
+# ---------------------------------------------------------------------------
+[tasks."build:c"]
+description = "Configure and build the C project (Release)"
+dir = "c"
+run = [
+  "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+  "cmake --build build",
+]
+
+[tasks."test:c"]
+description = "Build the C project with sanitizers and run CTest"
+dir = "c"
+run = [
+  "cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DSORTBENCH_SANITIZE=ON",
+  "cmake --build build/debug",
+  "ctest --test-dir build/debug --output-on-failure",
+]
+
+[tasks."bench:c"]
+description = "Run the C benchmark"
+depends = ["build:c"]
+dir = "c"
+run = "./build/sortbench_bench"
+
+[tasks."lint:c"]
+description = "Run clang-tidy and check formatting of the C sources"
+depends = ["build:c"]
+dir = "c"
+run = [
+  "clang-format --dry-run --Werror src/*.c include/sortbench/*.h tests/*.c bench/*.c",
+  # Homebrew/upstream clang-tidy needs the macOS SDK path to find libc headers.
+  'clang-tidy -p build --quiet $([ "$(uname)" = Darwin ] && echo "--extra-arg=-isysroot$(xcrun --show-sdk-path)") src/*.c',
+]
+
+[tasks."fmt:c"]
+description = "Format the C sources"
+dir = "c"
+run = "clang-format -i src/*.c include/sortbench/*.h tests/*.c bench/*.c"
+
+# ---------------------------------------------------------------------------
+# Go
+# ---------------------------------------------------------------------------
+[tasks."test:go"]
+description = "Run Go tests with the race detector"
+dir = "go"
+run = "go test -race -count=1 ./..."
+
+[tasks."bench:go"]
+description = "Run Go benchmarks"
+dir = "go"
+run = "go test -run='^$' -bench=. -benchmem ./..."
+
+[tasks."lint:go"]
+description = "Run go vet and golangci-lint"
+dir = "go"
+run = ["go vet ./...", "golangci-lint run ./..."]
+
+[tasks."fmt:go"]
+description = "Format Go code"
+dir = "go"
+run = "golangci-lint fmt ./..."
+
+# ---------------------------------------------------------------------------
+# Python (uv)
+# ---------------------------------------------------------------------------
+[tasks."sync:python"]
+description = "Create the Python virtualenv and install dev dependencies"
+dir = "python"
+run = "uv sync --locked"
+sources = ["pyproject.toml", "uv.lock"]
+outputs = [".venv/pyvenv.cfg"]
+
+[tasks."test:python"]
+description = "Run the Python tests"
+depends = ["sync:python"]
+dir = "python"
+run = "uv run pytest --benchmark-skip"
+
+[tasks."bench:python"]
+description = "Run the Python benchmarks"
+depends = ["sync:python"]
+dir = "python"
+run = "uv run pytest --benchmark-only --benchmark-columns=min,mean,stddev,rounds --benchmark-sort=name"
+
+[tasks."lint:python"]
+description = "Run ruff and mypy"
+depends = ["sync:python"]
+dir = "python"
+run = [
+  "uv run ruff check . ../scripts",
+  "uv run ruff format --check . ../scripts",
+  "uv run mypy",
+  "uv run mypy --strict ../scripts",
+]
+
+[tasks."fmt:python"]
+description = "Format the Python code"
+depends = ["sync:python"]
+dir = "python"
+run = ["uv run ruff check --fix . ../scripts", "uv run ruff format . ../scripts"]
+
+# ---------------------------------------------------------------------------
+# Rust (cargo)
+# ---------------------------------------------------------------------------
+[tasks."test:rust"]
+description = "Run the Rust tests"
+dir = "rust"
+run = "cargo test --all-targets"
+
+[tasks."bench:rust"]
+description = "Run the Rust criterion benchmarks"
+dir = "rust"
+run = "cargo bench"
+
+[tasks."lint:rust"]
+description = "Run clippy and check formatting"
+dir = "rust"
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
+
+[tasks."fmt:rust"]
+description = "Format the Rust code"
+dir = "rust"
+run = "cargo fmt"
+
+# ---------------------------------------------------------------------------
+# Zig
+# ---------------------------------------------------------------------------
+[tasks."test:zig"]
+description = "Run the Zig tests"
+dir = "zig"
+run = "zig build test --summary all"
+
+[tasks."bench:zig"]
+description = "Run the Zig benchmark (ReleaseFast)"
+dir = "zig"
+run = "zig build bench -Doptimize=ReleaseFast"
+
+[tasks."lint:zig"]
+description = "Check Zig formatting"
+dir = "zig"
+run = "zig fmt --check build.zig build.zig.zon src bench"
+
+[tasks."fmt:zig"]
+description = "Format the Zig code"
+dir = "zig"
+run = "zig fmt build.zig build.zig.zon src bench"
